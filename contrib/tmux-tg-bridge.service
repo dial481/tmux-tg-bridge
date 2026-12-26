@@ -1,0 +1,26 @@
+[Unit]
+Description=tmux-tg-bridge (Telegram bridge for tmux CLI agents)
+# NOTE: System-only network-online.target is not valid for systemd --user units.
+# tmux-tg-bridge retries Telegram getMe with exponential backoff on startup, so it
+# handles booting before networking is ready cleanly.
+# For headless servers, enable linger once so user services start on boot:
+#   loginctl enable-linger "$USER"
+
+[Service]
+Type=simple
+# Install via `pipx install .` (or a venv) so `%h/.local/bin/tmux-tg-bridge` exists,
+# OR uncomment WorkingDirectory and run `python3 -m tmux_tg_bridge`:
+# WorkingDirectory=%h/projects/tmux-tg-bridge
+# ExecStart=/usr/bin/env python3 -m tmux_tg_bridge --env-file %h/.credentials/.telegram-bridge.env
+ExecStart=%h/.local/bin/tmux-tg-bridge --env-file %h/.credentials/.telegram-bridge.env
+Restart=on-failure
+RestartSec=5
+# Exit 78 (EX_CONFIG) signals invalid config or revoked bot token (HTTP 401); prevent restart spin loops.
+RestartPreventExitStatus=78
+NoNewPrivileges=true
+# NOTE: Do NOT enable PrivateTmp=true unless tmux is also configured with TMUX_TMPDIR=%t;
+# default tmux sockets live under /tmp/tmux-<uid>/default.
+UMask=0077
+
+[Install]
+WantedBy=default.target
