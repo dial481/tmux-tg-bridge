@@ -57,6 +57,14 @@ def validate_auto_send_config(
 
 
 @dataclass(frozen=True)
+class NotifyConfig:
+    """Minimal stateless credentials config for `tmux-tg-bridge notify`."""
+
+    bot_token: str = field(repr=False)
+    allowed_user_ids: frozenset[int]
+
+
+@dataclass(frozen=True)
 class BridgeConfig:
     bot_token: str = field(repr=False)
     allowed_user_ids: frozenset[int]
@@ -202,6 +210,44 @@ def _parse_int_option(
     return val
 
 
+def _resolve_env_file(env_file: Path | None) -> Path | None:
+    if env_file is not None:
+        return env_file
+    default_env = os.environ.get("TG_BRIDGE_ENV")
+    if default_env:
+        return Path(default_env).expanduser()
+    candidate = Path.home() / ".credentials" / ".telegram-bridge.env"
+    try:
+        candidate.lstat()
+        return candidate
+    except FileNotFoundError:
+        return None
+
+
+def load_notify_config(
+    *,
+    env_file: Path | None = None,
+    strict_perms: bool = True,
+) -> NotifyConfig:
+    """Load and validate only Telegram credentials + allowlist (stateless; no tmux target required)."""
+    merged: dict[str, str] = {}
+    resolved_env_file = _resolve_env_file(env_file)
+    if resolved_env_file is not None:
+        merged.update(parse_env_file(resolved_env_file, strict_perms=strict_perms))
+
+    for key in ("TG_BOT_TOKEN", "TG_ALLOWED_USER_ID"):
+        val = os.environ.get(key)
+        if val is not None and val.strip():
+            merged[key] = val.strip()
+
+    token = merged.get("TG_BOT_TOKEN", "").strip()
+    if not BOT_TOKEN_RE.match(token):
+        raise ValueError("TG_BOT_TOKEN is missing or malformed (expected <digits>:<alnum_- token>)")
+
+    allowed_ids = parse_allowed_user_ids(merged.get("TG_ALLOWED_USER_ID", ""))
+    return NotifyConfig(bot_token=token, allowed_user_ids=allowed_ids)
+
+
 def load_config(
     *,
     env_file: Path | None = None,
@@ -226,18 +272,7 @@ def load_config(
 ) -> BridgeConfig:
     """Load and validate configuration from env file + environment + CLI overrides."""
     merged: dict[str, str] = {}
-    resolved_env_file = env_file
-    if resolved_env_file is None:
-        default_env = os.environ.get("TG_BRIDGE_ENV")
-        if default_env:
-            resolved_env_file = Path(default_env).expanduser()
-        else:
-            candidate = Path.home() / ".credentials" / ".telegram-bridge.env"
-            try:
-                candidate.lstat()
-                resolved_env_file = candidate
-            except FileNotFoundError:
-                pass
+    resolved_env_file = _resolve_env_file(env_file)
 
     if resolved_env_file is not None:
         merged.update(parse_env_file(resolved_env_file, strict_perms=strict_perms))

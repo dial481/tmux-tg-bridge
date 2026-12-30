@@ -154,6 +154,30 @@ tmux new-session -d -s tg-bridge "tmux-tg-bridge --attachments"
 
 ---
 
+## One-way alerts (`notify`)
+
+Send stateless, one-shot Telegram alerts from cron jobs, scripts, or agent hooks — without requiring `TG_BRIDGE_TARGET`, a running `tmux` server, or acquiring the daemon lock:
+
+```bash
+# Headless / scheduled blocker alert (broadcasts to TG_ALLOWED_USER_ID)
+tmux-tg-bridge notify --source billing "login expired on X"
+
+# Tmux-backed alert (validates target syntax and appends a /peek or /to hint)
+tmux-tg-bridge notify --source review --tmux work:0.0 "waiting on approval"
+```
+
+Pipe multi-line messages over stdin (`--stdin` or `-`, capped at `32 KiB`), narrow delivery to one allowlisted user with `--chat-id <id>`, bound the HTTP timeout with `--timeout <sec>`, or preview formatting without network calls using `--dry-run`:
+
+```bash
+# Example: harness Notification hook (e.g., Claude Code)
+jq -r '.message // "needs attention"' \
+  | tmux-tg-bridge notify --source claude-hook --stdin
+```
+
+`notify` is intentionally a minimal one-way alert channel: per-harness permission-prompt scraping and remote tap-to-approve buttons are out of scope (pair alerts with `--tmux <target>` and use `/peek` or `/to` when you want to inspect or reply).
+
+---
+
 ## Running as a `systemd --user` Service
 
 Copy [contrib/tmux-tg-bridge.service](contrib/tmux-tg-bridge.service) into `~/.config/systemd/user/` and enable lingering so the service starts automatically at boot even without an active login session:

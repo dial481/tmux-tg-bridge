@@ -1452,6 +1452,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         prog="tmux-tg-bridge",
         description="Zero-dependency, locked-down Telegram bridge for tmux-hosted CLI coding agents.",
+        epilog=(
+            "Subcommands:\n"
+            "  notify    Send a one-shot alert to authorized Telegram chat(s) (see: tmux-tg-bridge notify --help)"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     p.add_argument("--env-file", type=Path, default=None, help="Path to 0600 credentials env file")
@@ -1500,7 +1505,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "notify":
+        from .notify import main as notify_main
+
+        return notify_main(raw_argv[1:])
+
+    args = parse_args(raw_argv)
     try:
         cfg = load_config(
             env_file=args.env_file,

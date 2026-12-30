@@ -420,7 +420,7 @@ class TelegramClient:
         out = text.replace(self._token, "<REDACTED_TOKEN>").replace(self._encoded_token, "<REDACTED_TOKEN>")
         return BOT_TOKEN_FALLBACK_RE.sub("bot<REDACTED_TOKEN>", out)
 
-    def call(self, method: str, payload: dict[str, Any] | None = None, *, timeout: int = 25) -> Any:
+    def call(self, method: str, payload: dict[str, Any] | None = None, *, timeout: float = 25) -> Any:
         try:
             data = None if payload is None else json.dumps(payload).encode("utf-8")
             req = urllib.request.Request(
@@ -939,6 +939,7 @@ class TelegramClient:
         retries: int = 1,
         parse_markdown: bool = True,
         stop_event: threading.Event | None = None,
+        timeout: float = 20,
     ) -> SendOutcome:
         """Send a single pre-chunked Telegram message and return a structured `SendOutcome`."""
         if retries < 1:
@@ -979,7 +980,7 @@ class TelegramClient:
                 if use_html:
                     payload["parse_mode"] = "HTML"
                 try:
-                    self.call("sendMessage", payload, timeout=20)
+                    self.call("sendMessage", payload, timeout=timeout)
                     break
                 except TelegramAPIError as exc:
                     if use_html and exc.status_code == 400 and "parse entities" in str(exc).lower() and fallback_plain:
@@ -1048,6 +1049,7 @@ class TelegramClient:
         retries: int = 3,
         stop_event: threading.Event | None = None,
         parse_markdown: bool = True,
+        timeout: float = 20,
     ) -> SendOutcome:
         """Chunk and send text to Telegram, returning the first non-ok `SendOutcome` or `ok`."""
         raw_chunks = prepare_telegram_chunks(text, parse_markdown=parse_markdown)
@@ -1061,6 +1063,7 @@ class TelegramClient:
                 retries=retries,
                 parse_markdown=parse_markdown,
                 stop_event=stop_event,
+                timeout=timeout,
             )
             if outcome.status != "ok":
                 # Abort remaining chunks on failure so messages are never delivered fragmented/out-of-order
@@ -1075,6 +1078,7 @@ class TelegramClient:
         retries: int = 3,
         stop_event: threading.Event | None = None,
         parse_markdown: bool = True,
+        timeout: float = 20,
     ) -> bool:
         return (
             self.send_text_outcome(
@@ -1083,6 +1087,7 @@ class TelegramClient:
                 retries=retries,
                 stop_event=stop_event,
                 parse_markdown=parse_markdown,
+                timeout=timeout,
             ).status
             == "ok"
         )
