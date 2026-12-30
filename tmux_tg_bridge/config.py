@@ -29,6 +29,7 @@ from .tmux_io import validate_target
 VALID_ADAPTERS = ("agy", "pi", "tmux")
 AUTO_SEND_ADAPTERS = ("agy", "pi")
 BOT_TOKEN_RE = re.compile(r"^\d+:[A-Za-z0-9_-]{20,}\Z")
+MAX_ENV_FILE_BYTES = 256 * 1024
 DEFAULT_MAX_MESSAGE_AGE_S = 120
 MAX_MESSAGE_AGE_LIMIT_S = 86400
 
@@ -130,9 +131,13 @@ def parse_env_file(path: Path, *, strict_perms: bool = True) -> dict[str, str]:
                     f"Credentials file {path} has overly permissive mode {oct(st.st_mode & 0o777)}; "
                     f"run: chmod 600 {path}"
                 )
+        if st.st_size > MAX_ENV_FILE_BYTES:
+            raise ValueError(f"Credentials file too large (>256 KiB): {path}")
         with os.fdopen(fd, "r", encoding="utf-8") as fh:
             fd = -1  # ownership transferred to file object
-            content = fh.read(256 * 1024)
+            content = fh.read(MAX_ENV_FILE_BYTES + 1)
+        if len(content) > MAX_ENV_FILE_BYTES or len(content.encode("utf-8")) > MAX_ENV_FILE_BYTES:
+            raise ValueError(f"Credentials file too large (>256 KiB): {path}")
     except OSError as exc:
         raise ValueError(f"Cannot read credentials file {path}: {exc.strerror or exc}") from None
     finally:

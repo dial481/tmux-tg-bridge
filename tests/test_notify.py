@@ -858,6 +858,91 @@ class TestNotifyCLI(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual([c[0] for c in fake_override.calls], [202])
 
+    def test_outside_review_dry_run_argparse_redaction_and_oversized_env_file(self) -> None:
+        from tmux_tg_bridge.config import MAX_ENV_FILE_BYTES, parse_env_file
+
+        other_token = "987654321:ZZYYXXWWVVUUTTSSRRQQPPOONNMMLLKK"
+        encoded_sample = urllib.parse.quote(SAMPLE_TOKEN, safe="")
+        encoded_other = urllib.parse.quote(other_token, safe="")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            env_path = _write_env(root, f"TG_BOT_TOKEN={SAMPLE_TOKEN}\nTG_ALLOWED_USER_ID=42\n")
+
+            # 1. --dry-run redacts configured token, other bare tokens, and URL-encoded tokens in BOTH --source and body
+            out_dry = io.StringIO()
+            err_dry = io.StringIO()
+            with (
+                patch.dict(os.environ, self._clean_env(root), clear=True),
+                redirect_stdout(out_dry),
+                redirect_stderr(err_dry),
+            ):
+                rc = notify_main(
+                    [
+                        "--env-file",
+                        str(env_path),
+                        "--source",
+                        f"src {SAMPLE_TOKEN}",
+                        "--dry-run",
+                        f"cfg={SAMPLE_TOKEN} bare={other_token} enc1={encoded_sample} enc2={encoded_other}",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            dry_out = out_dry.getvalue()
+            for leaked in (SAMPLE_TOKEN, other_token, encoded_sample, encoded_other):
+                self.assertNotIn(leaked, dry_out)
+                self.assertNotIn(leaked, err_dry.getvalue())
+            self.assertIn("<REDACTED_TOKEN>", dry_out)
+
+            # 2. argparse stderr errors redact token-bearing invalid values (--timeout and unrecognized flags)
+            for bad_argv in (
+                ["--env-file", str(env_path), "--timeout", SAMPLE_TOKEN, "hi"],
+                ["--env-file", str(env_path), "--timeout", encoded_other, "hi"],
+                ["--env-file", str(env_path), f"--{SAMPLE_TOKEN}", "hi"],
+            ):
+                err_ap = io.StringIO()
+                with (
+                    patch.dict(os.environ, self._clean_env(root, {"TG_BOT_TOKEN": SAMPLE_TOKEN}), clear=True),
+                    redirect_stderr(err_ap),
+                    self.assertRaises(SystemExit) as cm_ap,
+                ):
+                    notify_main(bad_argv)
+                self.assertEqual(cm_ap.exception.code, 2)
+                ap_stderr = err_ap.getvalue()
+                self.assertNotIn(SAMPLE_TOKEN, ap_stderr)
+                self.assertNotIn(encoded_other, ap_stderr)
+                self.assertIn("<REDACTED_TOKEN>", ap_stderr)
+
+            # 3. Bogus 1-char TG_BOT_TOKEN=" " in env must NOT over-redact spaces in stderr diagnostics
+            err_space = io.StringIO()
+            with (
+                patch.dict(os.environ, self._clean_env(root, {"TG_BOT_TOKEN": " "}), clear=True),
+                redirect_stderr(err_space),
+            ):
+                rc_sp = notify_main(["--env-file", str(env_path), "--chat-id", "bad", "hi"])
+            self.assertEqual(rc_sp, 2)
+            self.assertNotIn("<REDACTED_TOKEN>", err_space.getvalue())
+            self.assertIn("Invalid numeric --chat-id", err_space.getvalue())
+
+            # 4. Oversized (>256 KiB) credential file fails closed instead of silently truncating
+            big_env = _write_env(
+                root,
+                f"TG_BOT_TOKEN={SAMPLE_TOKEN}\n# " + ("x" * MAX_ENV_FILE_BYTES) + "\nTG_ALLOWED_USER_ID=42\n",
+                name="big.env",
+            )
+            with self.assertRaisesRegex(ValueError, "too large"):
+                parse_env_file(big_env, strict_perms=True)
+
+            err_big = io.StringIO()
+            with (
+                patch.dict(os.environ, self._clean_env(root), clear=True),
+                redirect_stderr(err_big),
+            ):
+                rc_big = notify_main(["--env-file", str(big_env), "hi"])
+            self.assertEqual(rc_big, 2)
+            self.assertIn("too large", err_big.getvalue())
+            self.assertNotIn(SAMPLE_TOKEN, err_big.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -166,7 +166,7 @@ tmux-tg-bridge notify --source billing "login expired on X"
 tmux-tg-bridge notify --source review --tmux work:0.0 "waiting on approval"
 ```
 
-Pipe multi-line messages over stdin (`--stdin` or `-`, capped at `32 KiB`), narrow delivery to one allowlisted user with `--chat-id <id>`, bound the HTTP timeout with `--timeout <sec>`, or preview formatting without network calls using `--dry-run`:
+Pipe multi-line messages over stdin (`--stdin` or `-`, capped at `32 KiB`), narrow delivery to one allowlisted user with `--chat-id <id>`, bound each HTTP attempt with `--timeout <sec>`, or preview formatting without network calls using `--dry-run`:
 
 ```bash
 # Example: harness Notification hook (e.g., Claude Code)
@@ -174,7 +174,7 @@ jq -r '(.message // "") | if length > 0 then . else "needs attention" end' \
   | tmux-tg-bridge notify --source claude-hook --stdin
 ```
 
-*(Append `|| true` if adapting into a blocking hook event so a transient alert failure never blocks the agent.)*
+*(`--timeout` applies per HTTP attempt — retries, multiple recipients, message chunking, and Telegram HTTP 429 `retry_after` waits can extend total wall time. For synchronous hooks that must never block the agent, background the call or wrap it with `timeout` and append `|| true`.)*
 
 `notify` is intentionally a minimal one-way alert channel: per-harness permission-prompt scraping and remote tap-to-approve buttons are out of scope (pair alerts with `--tmux <target>` and use `/peek` or `/to` when you want to inspect or reply).
 

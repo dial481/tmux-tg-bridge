@@ -9,9 +9,9 @@ import re
 import sys
 import urllib.parse
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
-from .config import load_notify_config
+from .config import BOT_TOKEN_RE, load_notify_config
 from .telegram import BOT_TOKEN_FALLBACK_RE, SendOutcome, TelegramClient
 from .tmux_io import ANSI_RE, DISALLOWED_CONTROL_RE, validate_target
 
@@ -30,6 +30,15 @@ _SOURCE_WHITESPACE_RE = re.compile(r"[\r\n\t]+")
 _BARE_BOT_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_-])\d+(?::|%3[Aa])[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])")
 
 
+def _env_bot_token_for_redaction() -> str | None:
+    """Return `TG_BOT_TOKEN` from process env only if it looks like a real token (never over-redact trivial values)."""
+    raw = os.environ.get("TG_BOT_TOKEN")
+    if raw is None:
+        return None
+    stripped = raw.strip()
+    return stripped if BOT_TOKEN_RE.match(stripped) else None
+
+
 def _redact_token(text: str, token: str | None = None) -> str:
     out = text
     if token:
@@ -37,6 +46,15 @@ def _redact_token(text: str, token: str | None = None) -> str:
         out = out.replace(token, "<REDACTED_TOKEN>").replace(encoded, "<REDACTED_TOKEN>")
     out = BOT_TOKEN_FALLBACK_RE.sub("bot<REDACTED_TOKEN>", out)
     return _BARE_BOT_TOKEN_RE.sub("<REDACTED_TOKEN>", out)
+
+
+class _RedactingArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser that redacts Telegram bot tokens from stderr usage/argument errors."""
+
+    def error(self, message: str) -> NoReturn:
+        self.print_usage(sys.stderr)
+        redacted = _redact_token(message, _env_bot_token_for_redaction())
+        self.exit(EXIT_USAGE_ERROR, f"{self.prog}: error: {redacted}\n")
 
 
 def sanitize_message(raw: str) -> str:
@@ -111,7 +129,7 @@ def _read_bounded_stdin(stream: Any, *, max_bytes: int = MAX_MESSAGE_BYTES) -> s
 
 
 def parse_notify_args(argv: list[str] | None = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(
+    p = _RedactingArgumentParser(
         prog="tmux-tg-bridge notify",
         description="Send a stateless one-way alert message to authorized Telegram chat(s).",
     )
@@ -239,16 +257,14 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         return 130
     except (ValueError, OSError) as exc:
-        redact_tok = token_for_redaction or os.environ.get("TG_BOT_TOKEN")
+        redact_tok = token_for_redaction or _env_bot_token_for_redaction()
         print(f"[tmux-tg-bridge notify] error: {_redact_token(str(exc), redact_tok)}", file=sys.stderr)
         return EXIT_USAGE_ERROR
 
     if args.dry_run:
         recips = ", ".join(str(cid) for cid in recipients)
-        print(f"[dry-run] recipients: {recips}")
-        print(f"[dry-run] timeout: {timeout:g}s")
-        print("---")
-        print(formatted)
+        preview = f"[dry-run] recipients: {recips}\n[dry-run] timeout: {timeout:g}s\n---\n{formatted}"
+        print(_redact_token(preview, cfg.bot_token))
         return EXIT_OK
 
     try:
