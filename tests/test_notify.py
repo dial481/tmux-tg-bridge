@@ -943,6 +943,42 @@ class TestNotifyCLI(unittest.TestCase):
             self.assertIn("too large", err_big.getvalue())
             self.assertNotIn(SAMPLE_TOKEN, err_big.getvalue())
 
+            # 5. File-only credentials (TG_BOT_TOKEN NOT in os.environ): argparse errors redact tokens in
+            #    --timeout, extra positional, and unknown flags (--<tok>, --bad-<tok>, --bad_<tok>, --bad=<tok>,
+            #    URL-encoded), while preserving non-token strings like sha256:<64-hex>
+            for bad_argv in (
+                ["--env-file", str(env_path), "--timeout", SAMPLE_TOKEN, "hi"],
+                ["--env-file", str(env_path), "msg1", SAMPLE_TOKEN],
+                ["--env-file", str(env_path), f"--{SAMPLE_TOKEN}", "hi"],
+                ["--env-file", str(env_path), f"--bad-{SAMPLE_TOKEN}", "hi"],
+                ["--env-file", str(env_path), f"--bad_{SAMPLE_TOKEN}", "hi"],
+                ["--env-file", str(env_path), f"--bad={SAMPLE_TOKEN}", "hi"],
+                ["--env-file", str(env_path), f"--{encoded_sample}", "hi"],
+            ):
+                err_file_only = io.StringIO()
+                with (
+                    patch.dict(os.environ, self._clean_env(root), clear=True),
+                    redirect_stderr(err_file_only),
+                    self.assertRaises(SystemExit) as cm_fo,
+                ):
+                    notify_main(bad_argv)
+                self.assertEqual(cm_fo.exception.code, 2, msg=f"expected exit 2 for {bad_argv}")
+                fo_stderr = err_file_only.getvalue()
+                self.assertNotIn(SAMPLE_TOKEN, fo_stderr, msg=f"raw token leaked for {bad_argv}")
+                self.assertNotIn(encoded_sample, fo_stderr, msg=f"encoded token leaked for {bad_argv}")
+                self.assertIn("<REDACTED_TOKEN>", fo_stderr, msg=f"expected redaction marker for {bad_argv}")
+
+            sha_digest = "sha256:" + ("a" * 64)
+            out_sha = io.StringIO()
+            with (
+                patch.dict(os.environ, self._clean_env(root), clear=True),
+                redirect_stdout(out_sha),
+            ):
+                rc_sha = notify_main(["--env-file", str(env_path), "--dry-run", f"artifact {sha_digest}"])
+            self.assertEqual(rc_sha, 0)
+            self.assertIn(sha_digest, out_sha.getvalue())
+            self.assertNotIn("<REDACTED_TOKEN>", out_sha.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

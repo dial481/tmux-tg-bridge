@@ -27,7 +27,7 @@ EXIT_DELIVERY_ERROR = 1
 EXIT_USAGE_ERROR = 2
 
 _SOURCE_WHITESPACE_RE = re.compile(r"[\r\n\t]+")
-_BARE_BOT_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_-])\d+(?::|%3[Aa])[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])")
+_BARE_BOT_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9])\d+(?::|%3[Aa])[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])")
 
 
 def _env_bot_token_for_redaction() -> str | None:
