@@ -170,9 +170,11 @@ Pipe multi-line messages over stdin (`--stdin` or `-`, capped at `32 KiB`), narr
 
 ```bash
 # Example: harness Notification hook (e.g., Claude Code)
-jq -r '.message // "needs attention"' \
+jq -r '(.message // "") | if length > 0 then . else "needs attention" end' \
   | tmux-tg-bridge notify --source claude-hook --stdin
 ```
+
+*(Append `|| true` if adapting into a blocking hook event so a transient alert failure never blocks the agent.)*
 
 `notify` is intentionally a minimal one-way alert channel: per-harness permission-prompt scraping and remote tap-to-approve buttons are out of scope (pair alerts with `--tmux <target>` and use `/peek` or `/to` when you want to inspect or reply).
 

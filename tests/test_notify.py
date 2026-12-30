@@ -109,6 +109,16 @@ class TestNotifyCLI(unittest.TestCase):
         self.assertIn("--target", out.getvalue())
         self.assertIn("--adapter", out.getvalue())
 
+        # Daemon --version still exits 0 and prints version; --target "notify:0.0" still parses as daemon target
+        vout = io.StringIO()
+        with redirect_stdout(vout), self.assertRaises(SystemExit) as cm_ver:
+            bridge_main(["--version"])
+        self.assertEqual(cm_ver.exception.code, 0)
+        self.assertIn("tmux-tg-bridge", vout.getvalue())
+
+        args_notify_target = parse_args(["--target", "notify:0.0"])
+        self.assertEqual(args_notify_target.target, "notify:0.0")
+
         # Daemon invalid config still exits with EXIT_CONFIG_ERROR (78)
         with tempfile.TemporaryDirectory() as td:
             missing = Path(td) / "missing.env"
@@ -306,13 +316,20 @@ class TestNotifyCLI(unittest.TestCase):
                 self.assertEqual(rc, 0)
                 self.assertEqual(fake2.calls[0][1], "[billing cron]\nline 1\nline 2")
 
-                # 3. Overlong --source is bounded to MAX_SOURCE_LEN
+                # 3. Overlong --source is bounded to MAX_SOURCE_LEN and strips trailing whitespace
                 fake3 = _RecordingTelegram()
                 long_src = "s" * (MAX_SOURCE_LEN + 50)
                 with patch("tmux_tg_bridge.notify.TelegramClient", return_value=fake3):
                     rc = notify_main(["--env-file", str(env_path), "--source", long_src, "hi"])
                 self.assertEqual(rc, 0)
                 self.assertEqual(fake3.calls[0][1], f"[{'s' * MAX_SOURCE_LEN}] hi")
+
+                fake3b = _RecordingTelegram()
+                boundary_src = ("a" * (MAX_SOURCE_LEN - 1)) + " tail"
+                with patch("tmux_tg_bridge.notify.TelegramClient", return_value=fake3b):
+                    rc = notify_main(["--env-file", str(env_path), "--source", boundary_src, "hi"])
+                self.assertEqual(rc, 0)
+                self.assertEqual(fake3b.calls[0][1], f"[{'a' * (MAX_SOURCE_LEN - 1)}] hi")
 
                 # 4. Empty / control-only --source fails closed
                 fake4 = _RecordingTelegram()
@@ -373,15 +390,28 @@ class TestNotifyCLI(unittest.TestCase):
                 self.assertEqual(fake2.calls, [])
                 self.assertIn("TG_ALLOWED_USER_ID", err.getvalue())
 
-                # 3. Malformed --chat-id fails closed
-                for bad_id in ("", "0", "-42", "abc", "١٢٣"):
+                # 3. Malformed and adversarial --chat-id inputs fail closed
+                for bad_id in ("", "0", "-42", "abc", "١٢٣", "+101", "101,202", "-100123456", "0101"):
                     err = io.StringIO()
                     with (
                         patch("tmux_tg_bridge.notify.TelegramClient", return_value=fake2),
                         redirect_stderr(err),
                     ):
-                        rc = notify_main(["--env-file", str(env_path), "--chat-id", bad_id, "hi"])
-                    self.assertEqual(rc, 2, msg=f"expected exit 2 for --chat-id {bad_id!r}")
+                        rc = notify_main(["--env-file", str(env_path), f"--chat-id={bad_id}", "hi"])
+                    self.assertEqual(rc, 2, msg=f"expected exit 2 for --chat-id={bad_id!r}")
+                    self.assertEqual(fake2.calls, [])
+
+                # Repeated --chat-id fails closed (both orders)
+                for pair in (("101", "999"), ("999", "101")):
+                    err = io.StringIO()
+                    with (
+                        patch("tmux_tg_bridge.notify.TelegramClient", return_value=fake2),
+                        redirect_stderr(err),
+                    ):
+                        rc = notify_main(
+                            ["--env-file", str(env_path), "--chat-id", pair[0], "--chat-id", pair[1], "hi"]
+                        )
+                    self.assertEqual(rc, 2, msg=f"expected exit 2 for repeated --chat-id {pair}")
                     self.assertEqual(fake2.calls, [])
 
                 # 4. Invalid --timeout fails closed
@@ -643,6 +673,190 @@ class TestNotifyCLI(unittest.TestCase):
                 self.assertEqual(payload["chat_id"], 42)
                 self.assertNotIn("parse_mode", payload)
                 self.assertEqual(timeout, 12.0)
+
+    def test_audit_regressions_home_perms_redaction_tilde_utf8_dash_and_env_interaction(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            env_path = _write_env(root, f"TG_BOT_TOKEN={SAMPLE_TOKEN}\nTG_ALLOWED_USER_ID=101\n")
+
+            # 1. Unset HOME (Path.home() raising RuntimeError) with env vars succeeds cleanly
+            fake_home = _RecordingTelegram()
+            with (
+                patch.dict(
+                    os.environ,
+                    {"TG_BOT_TOKEN": SAMPLE_TOKEN, "TG_ALLOWED_USER_ID": "55"},
+                    clear=True,
+                ),
+                patch.object(Path, "home", side_effect=RuntimeError("Could not determine home directory.")),
+                patch("tmux_tg_bridge.notify.TelegramClient", return_value=fake_home),
+            ):
+                rc = notify_main(["cron alert without HOME"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(fake_home.calls[0][0], 55)
+
+            # 2. PermissionError inspecting ~/.credentials returns exit 2 with no traceback and no token leak
+            err_perm = io.StringIO()
+            with (
+                patch.dict(
+                    os.environ,
+                    self._clean_env(root, {"TG_BOT_TOKEN": SAMPLE_TOKEN, "TG_ALLOWED_USER_ID": "55"}),
+                    clear=True,
+                ),
+                patch.object(Path, "lstat", side_effect=PermissionError(13, "Permission denied")),
+                redirect_stderr(err_perm),
+            ):
+                rc = notify_main(["blocked"])
+            self.assertEqual(rc, 2)
+            self.assertIn("Cannot inspect credentials file", err_perm.getvalue())
+            self.assertNotIn(SAMPLE_TOKEN, err_perm.getvalue())
+
+            # 3. Bare bot token mistakenly placed in TG_ALLOWED_USER_ID or --chat-id is redacted from stderr
+            #    while tmux target labels like work:0.0 remain intact
+            err_bad_uid = io.StringIO()
+            with (
+                patch.dict(
+                    os.environ,
+                    self._clean_env(root, {"TG_BOT_TOKEN": SAMPLE_TOKEN, "TG_ALLOWED_USER_ID": SAMPLE_TOKEN}),
+                    clear=True,
+                ),
+                redirect_stderr(err_bad_uid),
+            ):
+                rc = notify_main(["hi"])
+            self.assertEqual(rc, 2)
+            self.assertNotIn(SAMPLE_TOKEN, err_bad_uid.getvalue())
+            self.assertIn("<REDACTED_TOKEN>", err_bad_uid.getvalue())
+
+            err_bad_cid = io.StringIO()
+            with (
+                patch.dict(os.environ, self._clean_env(root), clear=True),
+                redirect_stderr(err_bad_cid),
+            ):
+                rc = notify_main(["--env-file", str(env_path), "--chat-id", SAMPLE_TOKEN, "hi"])
+            self.assertEqual(rc, 2)
+            self.assertNotIn(SAMPLE_TOKEN, err_bad_cid.getvalue())
+            self.assertIn("<REDACTED_TOKEN>", err_bad_cid.getvalue())
+
+            # URL-encoded bare token redacted; tmux target like work:0.0 preserved
+            encoded_bare = urllib.parse.quote(SAMPLE_TOKEN, safe="")
+            err_enc = io.StringIO()
+            with (
+                patch.dict(os.environ, self._clean_env(root), clear=True),
+                redirect_stderr(err_enc),
+            ):
+                rc = notify_main(["--env-file", str(env_path), "--chat-id", encoded_bare, "hi"])
+            self.assertEqual(rc, 2)
+            self.assertNotIn(encoded_bare, err_enc.getvalue())
+            self.assertIn("<REDACTED_TOKEN>", err_enc.getvalue())
+
+            err_tmux = io.StringIO()
+            with (
+                patch.dict(os.environ, self._clean_env(root), clear=True),
+                redirect_stderr(err_tmux),
+            ):
+                rc = notify_main(["--env-file", str(env_path), "--tmux", "work:0.0.1", "hi"])
+            self.assertEqual(rc, 2)
+            self.assertIn("work:0.0.1", err_tmux.getvalue())
+
+            # OSError during os.fstat in parse_env_file returns exit 2 cleanly (no raw traceback)
+            err_fstat = io.StringIO()
+            with (
+                patch.dict(os.environ, self._clean_env(root), clear=True),
+                patch("tmux_tg_bridge.config.os.fstat", side_effect=OSError(5, "Input/output error")),
+                redirect_stderr(err_fstat),
+            ):
+                rc = notify_main(["--env-file", str(env_path), "hi"])
+            self.assertEqual(rc, 2)
+            self.assertIn("Cannot read credentials file", err_fstat.getvalue())
+            self.assertNotIn(SAMPLE_TOKEN, err_fstat.getvalue())
+
+            # 4. --env-file=~/... tilde expansion works
+            cred_dir = root / ".credentials"
+            cred_dir.mkdir(mode=0o700)
+            _write_env(cred_dir, f"TG_BOT_TOKEN={SAMPLE_TOKEN}\nTG_ALLOWED_USER_ID=88\n", name="custom.env")
+            fake_tilde = _RecordingTelegram()
+            with (
+                patch.dict(os.environ, self._clean_env(root), clear=True),
+                patch("tmux_tg_bridge.notify.TelegramClient", return_value=fake_tilde),
+            ):
+                rc = notify_main(["--env-file=~/.credentials/custom.env", "tilde works"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(fake_tilde.calls[0][0], 88)
+
+            # 5. Multibyte UTF-8 at exact 32768 bytes succeeds; 32767 ASCII + 4-byte emoji fails closed before decode
+            exact_utf8 = "😀".encode("utf-8") * (MAX_MESSAGE_BYTES // 4)
+            self.assertEqual(len(exact_utf8), MAX_MESSAGE_BYTES)
+            fake_utf8 = _RecordingTelegram()
+            with (
+                patch.dict(os.environ, self._clean_env(root), clear=True),
+                patch("tmux_tg_bridge.notify.TelegramClient", return_value=fake_utf8),
+                patch("sys.stdin", _BoundedBinaryStdin(exact_utf8, tty=False)),
+            ):
+                rc = notify_main(["--env-file", str(env_path), "--stdin"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(fake_utf8.calls), 1)
+
+            overflow_utf8 = (b"x" * (MAX_MESSAGE_BYTES - 1)) + "😀".encode("utf-8")
+            over_stdin = _BoundedBinaryStdin(overflow_utf8, tty=False)
+            fake_over = _RecordingTelegram()
+            with (
+                patch.dict(os.environ, self._clean_env(root), clear=True),
+                patch("tmux_tg_bridge.notify.TelegramClient", return_value=fake_over),
+                patch("sys.stdin", over_stdin),
+                redirect_stderr(io.StringIO()),
+            ):
+                rc = notify_main(["--env-file", str(env_path), "--stdin"])
+            self.assertEqual(rc, 2)
+            self.assertEqual(over_stdin.bytes_read, MAX_MESSAGE_BYTES + 1)
+            self.assertEqual(fake_over.calls, [])
+
+            # 6. Positional messages starting with '-' (`-- "- bullet point"`, `"-123"`)
+            fake_dash = _RecordingTelegram()
+            with (
+                patch.dict(os.environ, self._clean_env(root), clear=True),
+                patch("tmux_tg_bridge.notify.TelegramClient", return_value=fake_dash),
+            ):
+                rc1 = notify_main(["--env-file", str(env_path), "--", "- bullet point"])
+                rc2 = notify_main(["--env-file", str(env_path), "-123"])
+            self.assertEqual(rc1, 0)
+            self.assertEqual(rc2, 0)
+            self.assertEqual(fake_dash.calls[0][1], "- bullet point")
+            self.assertEqual(fake_dash.calls[1][1], "-123")
+
+            # 7. Env-var + env-file interaction:
+            #    (a) TG_BOT_TOKEN in env STILL rejects an insecure 0644 default ~/.credentials/.telegram-bridge.env
+            default_env = _write_env(
+                cred_dir,
+                f"TG_BOT_TOKEN={SAMPLE_TOKEN}\nTG_ALLOWED_USER_ID=101\n",
+                mode=0o644,
+                name=".telegram-bridge.env",
+            )
+            err_0644 = io.StringIO()
+            with (
+                patch.dict(
+                    os.environ,
+                    self._clean_env(root, {"TG_BOT_TOKEN": SAMPLE_TOKEN, "TG_ALLOWED_USER_ID": "202"}),
+                    clear=True,
+                ),
+                redirect_stderr(err_0644),
+            ):
+                rc = notify_main(["should fail on 0644 default file"])
+            self.assertEqual(rc, 2)
+            self.assertIn("chmod 600", err_0644.getvalue())
+
+            #    (b) Valid 0600 default env file is overridden by explicit TG_ALLOWED_USER_ID env var
+            os.chmod(default_env, 0o600)
+            fake_override = _RecordingTelegram()
+            with (
+                patch.dict(
+                    os.environ,
+                    self._clean_env(root, {"TG_ALLOWED_USER_ID": "202"}),
+                    clear=True,
+                ),
+                patch("tmux_tg_bridge.notify.TelegramClient", return_value=fake_override),
+            ):
+                rc = notify_main(["override check"])
+            self.assertEqual(rc, 0)
+            self.assertEqual([c[0] for c in fake_override.calls], [202])
 
 
 if __name__ == "__main__":

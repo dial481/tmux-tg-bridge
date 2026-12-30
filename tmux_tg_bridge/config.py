@@ -133,6 +133,8 @@ def parse_env_file(path: Path, *, strict_perms: bool = True) -> dict[str, str]:
         with os.fdopen(fd, "r", encoding="utf-8") as fh:
             fd = -1  # ownership transferred to file object
             content = fh.read(256 * 1024)
+    except OSError as exc:
+        raise ValueError(f"Cannot read credentials file {path}: {exc.strerror or exc}") from None
     finally:
         if fd >= 0:
             os.close(fd)
@@ -212,16 +214,28 @@ def _parse_int_option(
 
 def _resolve_env_file(env_file: Path | None) -> Path | None:
     if env_file is not None:
-        return env_file
+        try:
+            return env_file.expanduser()
+        except RuntimeError as exc:
+            raise ValueError(f"Cannot expand credentials file path {env_file}: {exc}") from None
     default_env = os.environ.get("TG_BRIDGE_ENV")
     if default_env:
-        return Path(default_env).expanduser()
-    candidate = Path.home() / ".credentials" / ".telegram-bridge.env"
+        try:
+            return Path(default_env).expanduser()
+        except RuntimeError as exc:
+            raise ValueError(f"Cannot expand TG_BRIDGE_ENV path {default_env}: {exc}") from None
+    try:
+        home = Path.home()
+    except RuntimeError:
+        return None
+    candidate = home / ".credentials" / ".telegram-bridge.env"
     try:
         candidate.lstat()
         return candidate
     except FileNotFoundError:
         return None
+    except OSError as exc:
+        raise ValueError(f"Cannot inspect credentials file {candidate}: {exc.strerror or exc}") from None
 
 
 def load_notify_config(

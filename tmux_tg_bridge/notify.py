@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
 import re
 import sys
 import urllib.parse
@@ -26,6 +27,7 @@ EXIT_DELIVERY_ERROR = 1
 EXIT_USAGE_ERROR = 2
 
 _SOURCE_WHITESPACE_RE = re.compile(r"[\r\n\t]+")
+_BARE_BOT_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_-])\d+(?::|%3[Aa])[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])")
 
 
 def _redact_token(text: str, token: str | None = None) -> str:
@@ -33,7 +35,8 @@ def _redact_token(text: str, token: str | None = None) -> str:
     if token:
         encoded = urllib.parse.quote(token, safe="")
         out = out.replace(token, "<REDACTED_TOKEN>").replace(encoded, "<REDACTED_TOKEN>")
-    return BOT_TOKEN_FALLBACK_RE.sub("bot<REDACTED_TOKEN>", out)
+    out = BOT_TOKEN_FALLBACK_RE.sub("bot<REDACTED_TOKEN>", out)
+    return _BARE_BOT_TOKEN_RE.sub("<REDACTED_TOKEN>", out)
 
 
 def sanitize_message(raw: str) -> str:
@@ -55,13 +58,13 @@ def sanitize_source(raw: str) -> str:
     collapsed = " ".join(no_ctrl.split())
     if not collapsed:
         raise ValueError("--source must not be empty")
-    return collapsed[:MAX_SOURCE_LEN]
+    return collapsed[:MAX_SOURCE_LEN].rstrip()
 
 
 def parse_chat_id(raw: str) -> int:
-    """Parse a positive ASCII integer Telegram chat ID."""
+    """Parse a positive canonical ASCII integer Telegram chat ID (no leading zeros or sign)."""
     tok = raw.strip()
-    if not (tok.isascii() and tok.isdigit()):
+    if not (tok.isascii() and tok.isdigit()) or tok.startswith("0"):
         raise ValueError(f"Invalid numeric --chat-id: {raw!r}")
     chat_id = int(tok)
     if chat_id <= 0:
@@ -136,6 +139,7 @@ def parse_notify_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     p.add_argument(
         "--chat-id",
+        action="append",
         default=None,
         help="Explicit target chat ID (must be in TG_ALLOWED_USER_ID; defaults to all allowed users)",
     )
@@ -211,7 +215,12 @@ def main(argv: list[str] | None = None) -> int:
         timeout = validate_timeout(args.timeout)
         tmux_target = validate_target(args.tmux) if args.tmux is not None else None
         source = sanitize_source(args.source) if args.source is not None else None
-        explicit_chat_id = parse_chat_id(args.chat_id) if args.chat_id is not None else None
+        if args.chat_id is not None:
+            if len(args.chat_id) > 1:
+                raise ValueError("--chat-id may only be specified once")
+            explicit_chat_id = parse_chat_id(args.chat_id[0])
+        else:
+            explicit_chat_id = None
 
         raw_message = _resolve_raw_message(args)
         body = sanitize_message(raw_message)
@@ -229,8 +238,9 @@ def main(argv: list[str] | None = None) -> int:
         formatted = format_notify_message(body, source=source, tmux_target=tmux_target)
     except KeyboardInterrupt:
         return 130
-    except ValueError as exc:
-        print(f"[tmux-tg-bridge notify] error: {_redact_token(str(exc), token_for_redaction)}", file=sys.stderr)
+    except (ValueError, OSError) as exc:
+        redact_tok = token_for_redaction or os.environ.get("TG_BOT_TOKEN")
+        print(f"[tmux-tg-bridge notify] error: {_redact_token(str(exc), redact_tok)}", file=sys.stderr)
         return EXIT_USAGE_ERROR
 
     if args.dry_run:
