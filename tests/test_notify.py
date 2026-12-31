@@ -783,7 +783,7 @@ class TestNotifyCLI(unittest.TestCase):
             self.assertEqual(fake_tilde.calls[0][0], 88)
 
             # 5. Multibyte UTF-8 at exact 32768 bytes succeeds; 32767 ASCII + 4-byte emoji fails closed before decode
-            exact_utf8 = "😀".encode("utf-8") * (MAX_MESSAGE_BYTES // 4)
+            exact_utf8 = "😀".encode() * (MAX_MESSAGE_BYTES // 4)
             self.assertEqual(len(exact_utf8), MAX_MESSAGE_BYTES)
             fake_utf8 = _RecordingTelegram()
             with (
@@ -795,7 +795,7 @@ class TestNotifyCLI(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(len(fake_utf8.calls), 1)
 
-            overflow_utf8 = (b"x" * (MAX_MESSAGE_BYTES - 1)) + "😀".encode("utf-8")
+            overflow_utf8 = (b"x" * (MAX_MESSAGE_BYTES - 1)) + "😀".encode()
             over_stdin = _BoundedBinaryStdin(overflow_utf8, tty=False)
             fake_over = _RecordingTelegram()
             with (
